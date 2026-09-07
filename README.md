@@ -64,12 +64,12 @@ response = gateway.complete("Summarize the deployment failure", model="claude-3-
 
 ```python
 # Load your knowledge base once
-gateway.add_knowledge("runbook-001", "For SPICE refresh failures: check dataset size...", {})
+gateway.add_knowledge("runbook-001", "For cache refresh failures: check dataset size...", {})
 gateway.add_knowledge("runbook-002", "For RLS failures: validate folder membership...", {})
 
 # Every request automatically enriched with relevant context
 response = gateway.complete(
-    "How do I fix a SPICE refresh failure?",
+    "How do I fix a cache refresh failure?",
     use_rag=True,    # retrieves top-3 relevant documents and injects them
 )
 # Prompt becomes: [Retrieved Context] + original question → much better answer
