@@ -259,7 +259,6 @@ The interface is designed for swappability — `InMemoryRetriever` implements th
 
 | Repo | What It Is |
 |------|-----------|
-| **[agentic-ops](https://github.com/TushGoel/agentic-ops)** | Full system design — the Model Gateway in production context |
 | **[production-mcp-server](https://github.com/TushGoel/production-mcp-server)** | MCP governance layer — governed tool access |
 | **[agent-eval-framework](https://github.com/TushGoel/agent-eval-framework)** | Agent quality measurement and regression detection |
 | **[iam-policy-scanner](https://github.com/TushGoel/iam-policy-scanner)** | IAM compliance scanning (Go) |
