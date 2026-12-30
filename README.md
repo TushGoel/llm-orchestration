@@ -28,7 +28,7 @@ graph TD
     A[Application Code] -->|gateway.complete| B[LLM Orchestration]
 
     subgraph Gateway_Core
-        B --> S[Semantic Cache<br/>cosine similarity · LRU eviction<br/>~40-60% API calls avoided]
+        B --> S[Similarity Cache<br/>cosine similarity · LRU eviction<br/>skips repeat prompts]
         S -->|cache miss| C{Router<br/>FAILOVER / ROUND_ROBIN}
         B --> D[RAG Retriever<br/>inject context if use_rag=True]
         B --> E[Observability Tracker<br/>latency · tokens · cost · errors]
@@ -87,18 +87,23 @@ cache = SemanticCache(
 )
 gateway = LLMGateway(semantic_cache=cache)
 
-# First call — cache miss, routes to LLM
+# First call: cache miss, routes to the LLM
 response = gateway.complete("What caused the deployment failure?")
 
-# Near-duplicate prompt — cache HIT, zero API cost
-response = gateway.complete("What was the root cause of the deployment failure?")
+# Same question, different casing: cache HIT, no API call
+response = gateway.complete("what caused the deployment failure?")
 # response.provider == "cache" | latency_ms == 0
 
+# Reworded question: cache MISS with the built-in word-overlap similarity (0.67 < 0.92)
+response = gateway.complete("What was the root cause of the deployment failure?")
+
 print(cache.stats)
-# SemanticCache | hits=847 misses=203 hit_rate=80.7% ~81% API calls saved
+# SemanticCache | hits=1 misses=2 hit_rate=33.3% ~33% API calls saved
 ```
 
-**Why it matters:** LLM API calls are the #1 cost driver in production agent systems. Semantic caching avoids 40-80% of calls with no quality loss — same answer, zero cost.
+**Why it matters:** LLM API calls are a major cost driver for agent systems. Every cache hit is a call you don't pay for. How much you save depends on how often your traffic repeats, so the cache reports its real hit rate instead of assuming one.
+
+**Scope:** the built-in similarity is word overlap (bag of words, no external dependencies). It catches repeats and near-identical prompts, not paraphrases.
 
 ### 4. Per-Provider Observability
 
@@ -233,7 +238,7 @@ class TokenBudgetEnforcer:
 
 **Why per-caller, not per-provider:** Provider rate limits are enforced by the provider and handled via failover. Per-caller limits prevent any single agent workflow from exhausting your total quota — critical when multiple agents share a gateway.
 
-**Where semantic cache fits in:** The cache reduces token consumption directly. At 40-60% hit rate, you're effectively doubling your per-caller budget with no configuration change.
+**Where the cache fits in:** every cache hit is a request that doesn't count against the caller's budget, so a higher hit rate stretches the same quota further.
 
 ---
 
