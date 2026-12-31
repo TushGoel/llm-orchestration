@@ -76,8 +76,8 @@ class SpendTracker:
     """
     Tracks per-caller token usage and cost. Enforces budget limits.
 
-    Integrates with LLMGateway: call record() after every successful completion,
-    check_budget() before routing (or let the gateway call it automatically).
+    Not wired into LLMGateway: call check_budget() before gateway.complete()
+    and record() after every successful completion.
     """
 
     def __init__(self) -> None:

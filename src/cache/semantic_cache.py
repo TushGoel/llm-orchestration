@@ -1,14 +1,13 @@
 """
-Semantic cache for LLM responses.
+Similarity cache for LLM responses.
 
-Problem: 40-60% of LLM prompts in production are near-duplicates.
-Exact-match caching misses them. Semantic caching uses cosine similarity
-on prompt embeddings to find "close enough" matches and skip the LLM call.
-
-Result: 40-60% reduction in LLM API spend with no quality loss above threshold.
+Exact-match caching misses prompts that differ only in casing or a few
+words. This cache compares word-overlap vectors with cosine similarity
+to find "close enough" matches and skip the LLM call. It catches repeats
+and near-identical prompts, not paraphrases.
 
 Design:
-  - Embeddings: lightweight TF-IDF vectors (no external model dependency)
+  - Vectors: bag-of-words term frequency, no IDF (no external model dependency)
   - Similarity: cosine similarity
   - Eviction: LRU (Least Recently Used)
   - Storage: in-memory (swap Redis client for production)
@@ -101,8 +100,8 @@ class SemanticCache:
     """
     LRU semantic cache for LLM responses.
 
-    Returns a cached response when an incoming prompt is semantically
-    similar (cosine similarity >= threshold) to a previously seen prompt.
+    Returns a cached response when an incoming prompt's word-overlap
+    cosine similarity to a previously seen prompt is >= threshold.
 
     Args:
         similarity_threshold: Minimum cosine similarity to consider a hit.
@@ -119,9 +118,9 @@ class SemanticCache:
             response = llm.complete(prompt)
             cache.put(prompt, response, model="claude-3-5-sonnet")
 
-        # Semantically similar prompt — cache hit, no LLM call
-        cached = cache.get("What was the root cause of the prod deployment failure?")
-        # cached.response == previous response  (similarity ~0.94)
+        # Same words, different casing — cache hit, no LLM call
+        cached = cache.get("what caused the deployment failure in prod?")
+        # cached.response == previous response
     """
 
     def __init__(

@@ -2,12 +2,12 @@
 
 ![CI](https://github.com/TushGoel/llm-orchestration/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
-![Tests](https://img.shields.io/badge/tests-38%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-40%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-Production LLM Orchestration — unified multi-model routing, semantic caching, RAG context injection, and per-provider observability.
+An LLM gateway library: priority failover and round-robin routing, optional similarity cache, simple RAG injection, per-provider counters.
 
-Built on the principle: **application code should never know which LLM served a request.** The gateway handles routing, failover, semantic caching, context enrichment, and cost tracking behind a single interface.
+Built on the principle: **application code should never know which LLM served a request.** The gateway handles routing, failover, similarity caching, context injection, and estimated-cost counting behind a single interface.
 
 ---
 
@@ -16,8 +16,8 @@ Built on the principle: **application code should never know which LLM served a 
 | | |
 |---|---|
 | **Problem** | Teams hardcode LLM provider calls throughout their codebase. When a provider goes down, everything breaks. When pricing changes, refactoring is expensive. There's no visibility into cost, latency, or quality per provider. |
-| **Solution** | A gateway layer that abstracts all LLM access: routes requests across providers, injects RAG context automatically, tracks cost and latency per call, and fails over transparently. |
-| **Impact** | Provider switches require zero application code changes. Outages auto-recover via failover. Cost and quality are measurable and comparable across providers. |
+| **Solution** | A gateway layer that abstracts all LLM access: routes requests across providers, injects RAG context when `use_rag=True`, counts estimated cost and latency per call, and fails over in priority order. |
+| **Impact** | Provider switches require no application code changes. With `FAILOVER`, a request that a provider rejects (raises, or reports unavailable) goes to the next provider by priority. Request counts, mean latency, tokens, estimated cost, and error rate are counted per provider. |
 
 ---
 
@@ -25,21 +25,23 @@ Built on the principle: **application code should never know which LLM served a 
 
 ```mermaid
 graph TD
-    A[Application Code] -->|gateway.complete| B[LLM Orchestration]
+    A[Application Code] -->|gateway.complete| B[LLMGateway]
 
     subgraph Gateway_Core
-        B --> S[Similarity Cache<br/>cosine similarity · LRU eviction<br/>skips repeat prompts]
-        S -->|cache miss| C{Router<br/>FAILOVER / ROUND_ROBIN}
-        B --> D[RAG Retriever<br/>inject context if use_rag=True]
-        B --> E[Observability Tracker<br/>latency · tokens · cost · errors]
-        B --> F[Audit Log<br/>every call recorded]
+        B --> S["Similarity Cache (optional)<br/>term-frequency cosine · LRU · TTL<br/>keyed on prompt text only"]
+        S -->|cache miss| D["RAG Retriever<br/>prepends top-k context if use_rag=True"]
+        D --> C{"Router<br/>FAILOVER / ROUND_ROBIN"}
+        B --> E["Observability Tracker<br/>requests · mean latency · tokens · est. cost · errors"]
+        B --> F["Audit Log<br/>in-memory list, one entry per call"]
     end
 
-    C -->|priority 1| G[Provider A<br/>Bedrock/Claude]
-    C -->|priority 2 fallback| H[Provider B<br/>OpenAI / any]
-    C -->|priority 3 fallback| I[Provider C<br/>...]
+    C -->|priority order| G["Provider interface: LLMProvider<br/>(MockProvider included)"]
+    D --> J[("In-memory documents<br/>term-frequency vectors")]
 
-    D --> J[(Knowledge Base<br/>documents · embeddings)]
+    subgraph Not_wired_into_gateway
+        K["SpendTracker<br/>per-caller spend + USD budgets"]
+        L["ContextManager<br/>priority-based token budget"]
+    end
 ```
 
 ---
@@ -53,29 +55,29 @@ from src.gateway import LLMGateway
 from src.router import RoutingStrategy
 
 gateway = LLMGateway(strategy=RoutingStrategy.FAILOVER)
-gateway.register_provider(bedrock_provider, priority=1)   # primary
-gateway.register_provider(openai_provider, priority=2)    # automatic fallback
+gateway.register_provider(primary_provider, priority=1)   # your LLMProvider implementations
+gateway.register_provider(backup_provider, priority=2)    # tried if the primary fails
 
 response = gateway.complete("Summarize the deployment failure", model="claude-3-5-sonnet")
-# If Bedrock is down, automatically retries with OpenAI — zero code change needed
+# If the primary raises or reports is_available() == False, the backup serves the request
 ```
 
 ### 2. RAG Context Injection
 
 ```python
 # Load your knowledge base once
-gateway.add_knowledge("runbook-001", "For cache refresh failures: check dataset size...", {})
-gateway.add_knowledge("runbook-002", "For RLS failures: validate folder membership...", {})
+gateway.add_knowledge("runbook-001", "For HTTP 503 spikes: check upstream service health and recent deploys.")
+gateway.add_knowledge("runbook-002", "For disk-full alerts: rotate and compress old logs.")
 
-# Every request automatically enriched with relevant context
+# With use_rag=True, the top-k documents are prepended to the prompt
 response = gateway.complete(
-    "How do I fix a cache refresh failure?",
-    use_rag=True,    # retrieves top-3 relevant documents and injects them
+    "How do I fix HTTP 503 spikes?",
+    use_rag=True,    # retrieves the top 3 documents by term-frequency cosine
 )
-# Prompt becomes: [Retrieved Context] + original question → much better answer
+# Prompt becomes: [Retrieved Context] block + "Question: <original prompt>"
 ```
 
-### 3. Semantic Cache — Skip Redundant LLM Calls
+### 3. Similarity Cache (`SemanticCache`) — Skip Repeated LLM Calls
 
 ```python
 from src.cache import SemanticCache
@@ -105,19 +107,31 @@ print(cache.stats)
 
 **Scope:** the built-in similarity is word overlap (bag of words, no external dependencies). It catches repeats and near-identical prompts, not paraphrases.
 
+**Cache key caveat:** the cache is keyed on the prompt text only. `model`, `system_prompt`, and `use_rag` are not part of the key, so a hit returns the answer cached for a similar prompt even if it was produced by a different model or with different context, and the response is labeled with the model of the new request. Use separate `SemanticCache` instances if those must not mix.
+
 ### 4. Per-Provider Observability
 
 ```python
+from src.gateway import LLMGateway
+from src.providers.mock import MockProvider
+
+gateway = LLMGateway()
+gateway.register_provider(MockProvider("primary", latency_ms=5), priority=1)
+gateway.register_provider(MockProvider("backup", latency_ms=8), priority=2)
+for q in ["Why are HTTP 503 errors spiking?", "How do I clear a disk-full alert?", "Summarize the deployment failure"]:
+    gateway.complete(q)
+
 print(gateway.stats_summary())
-# LLM Orchestration — Provider Summary
-# ─────────────────────────────────────────────────
-#   bedrock: 847 reqs | p50=320ms | err=0.1% | $2.34
-#   openai:  12 reqs  | p50=890ms | err=0.0% | $0.08  ← only used when Bedrock failed
+# LLM Gateway — Provider Summary
+# ──────────────────────────────────────────────────
+#   primary: 3 reqs | avg=5ms | err=0.0% | $0.0001
 ```
+
+Output above is from running this snippet with `MockProvider`. Latency is the mean of recorded calls; cost is an estimate from the per-model rates in `tracker.py`.
 
 ### 5. Adding a New Provider
 
-Implement the `LLMProvider` interface — 3 methods:
+Implement the `LLMProvider` interface — 3 members. Only `MockProvider` ships in this repo; the class below is a skeleton:
 
 ```python
 from src.providers.base import LLMProvider, LLMRequest, LLMResponse
@@ -142,12 +156,14 @@ Register it and the gateway routes to it automatically.
 
 ## Routing Strategies
 
-| Strategy | Use Case |
+2 implemented strategies; 2 declared, behave as `FAILOVER`.
+
+| Strategy | Behavior |
 |----------|---------|
-| `FAILOVER` | Primary + backup. Automatically retries on failure. **Default.** |
-| `ROUND_ROBIN` | Distribute load evenly. Good for load testing or A/B evaluation. |
-| `COST_OPTIMIZED` | Route to cheapest provider (by cost-per-token config). |
-| `LATENCY_OPTIMIZED` | Route to fastest provider based on rolling average. |
+| `FAILOVER` | Tries available providers in priority order; on an exception, moves to the next. **Default.** |
+| `ROUND_ROBIN` | Rotates across available providers. No retry if the chosen provider raises. |
+| `COST_OPTIMIZED` | Declared in `RoutingStrategy`, not implemented: behaves as `FAILOVER`. |
+| `LATENCY_OPTIMIZED` | Declared in `RoutingStrategy`, not implemented: behaves as `FAILOVER`. |
 
 ---
 
@@ -157,20 +173,26 @@ Register it and the gateway routes to it automatically.
 llm-orchestration/
 ├── src/
 │   ├── gateway.py           # Main gateway — cache + routing + RAG + observability
-│   ├── router.py            # Multi-provider router with 4 strategies
+│   ├── router.py            # Router: FAILOVER + ROUND_ROBIN (2 more strategies declared)
+│   ├── billing/
+│   │   └── spend_tracker.py # Per-caller spend + USD budgets (not wired into the gateway)
 │   ├── cache/
-│   │   └── semantic_cache.py  # LRU semantic cache with TF-IDF cosine similarity
+│   │   └── semantic_cache.py  # LRU similarity cache, term-frequency cosine
 │   ├── providers/
 │   │   ├── base.py          # Abstract LLMProvider interface
 │   │   └── mock.py          # Mock provider for testing (no API calls)
 │   ├── rag/
-│   │   └── retriever.py     # In-memory RAG retriever with cosine similarity
+│   │   └── retriever.py     # In-memory RAG retriever, term-frequency cosine
+│   ├── context/
+│   │   └── manager.py       # Priority-based context window budget (not wired into the gateway)
 │   └── observability/
-│       └── tracker.py       # Per-provider: latency, tokens, cost, error rates
+│       └── tracker.py       # Per-provider: mean latency, tokens, estimated cost, error rate
 ├── tests/
+│   ├── test_billing.py      # 8 tests: spend recording, budgets, reports
 │   ├── test_cache.py        # 8 tests: similarity hits, LRU, TTL, hit rate stats
-│   ├── test_gateway.py      # 8 tests: routing, failover, RAG, observability, audit
-│   └── test_rag.py          # 4 tests: retrieval, formatting, edge cases
+│   ├── test_context.py      # 10 tests: segment priorities, truncation strategies
+│   ├── test_gateway.py      # 9 tests: routing, failover, RAG, observability, audit
+│   └── test_rag.py          # 5 tests: retrieval, scoring, formatting, edge cases
 └── .github/workflows/ci.yml
 ```
 
@@ -187,21 +209,20 @@ pytest tests/ -v
 
 ## Design Decisions & Trade-offs
 
-### 1. Semantic cache: TF-IDF over embeddings — why no model dependency
+### 1. Similarity cache: term-frequency vectors over embeddings — why no model dependency
 
-The semantic cache uses TF-IDF cosine similarity, not a learned embedding model (OpenAI `text-embedding-3-small`, `sentence-transformers`, etc.).
+The similarity cache compares bag-of-words term-frequency vectors with cosine similarity (no IDF weighting), not a learned embedding model (OpenAI `text-embedding-3-small`, `sentence-transformers`, etc.).
 
 **The trade-off:**
 
-| | TF-IDF (this implementation) | Learned embeddings |
+| | Term frequency (this implementation) | Learned embeddings |
 |---|---|---|
 | Setup | Zero dependencies | Requires model download or API key |
-| Latency | < 1ms | 50-200ms (API) or 10-50ms (local) |
-| Semantic quality | Good for exact and near-exact lexical overlap | Better for paraphrases, cross-language |
-| Cost | Free | $0.0001-0.001 per embedding |
+| Lookup | Linear scan over cached entries | Depends on the index used |
+| Semantic quality | Exact and near-exact word overlap only | Better for paraphrases, cross-language |
 | Cold start | Instant | Model load time |
 
-**Decision:** For production agentic systems, the prompts that recur most often are structurally similar — same question phrasing, same tool call patterns, same incident templates. TF-IDF captures this well. If your use case involves truly paraphrased inputs (different vocabulary, same intent), swap the `_tfidf_vector` function with an embedding API call — the rest of the cache is unchanged.
+**Decision:** zero dependencies over paraphrase matching. Word overlap catches repeated and near-identical prompts. For paraphrased inputs (different vocabulary, same intent), replace `_tfidf_vector` (despite the name, it computes term frequency only) with an embedding call — the rest of the cache is unchanged.
 
 ---
 
@@ -209,34 +230,32 @@ The semantic cache uses TF-IDF cosine similarity, not a learned embedding model 
 
 The default `RoutingStrategy` is `FAILOVER` (primary + automatic fallback), not `ROUND_ROBIN`.
 
-**Why:** In production, provider reliability is uneven. Routing to a degraded provider 50% of the time degrades your overall latency and error rate. FAILOVER keeps 100% of traffic on the fastest, most reliable provider until it fails — then routes away automatically.
+**Why:** provider reliability is often uneven. With two providers, round-robin sends half the traffic to a degraded one. FAILOVER keeps traffic on the priority-1 provider until it fails, then moves to the next.
 
 **When to use ROUND_ROBIN:** A/B evaluation of two providers. Load testing. Explicitly comparing cost and quality across providers on the same traffic.
 
-**Latency-optimized routing** (route to fastest based on rolling average) is the right default for most production systems with multiple equivalent providers. FAILOVER is used here because it's simpler to reason about during incidents.
+**Latency-optimized routing** (route to the fastest provider by rolling average) is not implemented here; selecting `LATENCY_OPTIMIZED` uses FAILOVER order.
 
 ---
 
-### 3. Rate limiting — token budgets per workflow
+### 3. Per-caller budgets — not rate limiting
 
-Rate limiting is not implemented in the gateway core, but here's the pattern for adding it. The right boundary is per-caller, not per-provider:
+The gateway does not enforce rate limits or budgets. `src/billing/spend_tracker.py` provides `SpendTracker`: per-caller token and estimated-cost totals, a hard USD budget (`check_budget()` raises `BudgetExceededError`), and a warning threshold. It is not wired into `LLMGateway`; call `check_budget()` before and `record()` after `gateway.complete()`:
 
 ```python
-class TokenBudgetEnforcer:
-    """Enforce max tokens per caller per rolling window."""
+from src.billing import SpendTracker
 
-    def __init__(self, budget_per_hour: int = 100_000):
-        self._usage: dict[str, int] = defaultdict(int)
-        self._budget = budget_per_hour
+tracker = SpendTracker()
+tracker.set_budget("team-search", budget_usd=0.01, warn_at=0.8)
+tracker.record("team-search", model="claude-3-5-sonnet", input_tokens=2000, output_tokens=800)
 
-    def check_and_consume(self, caller_id: str, estimated_tokens: int) -> bool:
-        if self._usage[caller_id] + estimated_tokens > self._budget:
-            return False  # over budget — reject before calling provider
-        self._usage[caller_id] += estimated_tokens
-        return True
+print(tracker.check_budget("team-search"))
+# WARNING: 'team-search' at 84% of $0.01 budget ($0.0084 spent)
+print(tracker.report("team-search"))
+# team-search | spent=$0.0084 | budget=$0.01 | utilization=84.0% | requests=1 | tokens=2,800
 ```
 
-**Why per-caller, not per-provider:** Provider rate limits are enforced by the provider and handled via failover. Per-caller limits prevent any single agent workflow from exhausting your total quota — critical when multiple agents share a gateway.
+**Why per-caller, not per-provider:** Provider rate limits are enforced by the provider and handled via failover. Per-caller limits keep any single agent workflow from exhausting the shared quota when multiple agents share a gateway.
 
 **Where the cache fits in:** every cache hit is a request that doesn't count against the caller's budget, so a higher hit rate stretches the same quota further.
 
@@ -244,15 +263,15 @@ class TokenBudgetEnforcer:
 
 ### 4. RAG retrieval: in-memory vs vector database
 
-The `InMemoryRetriever` uses TF-IDF cosine similarity — no external vector DB required.
+The `InMemoryRetriever` uses term-frequency cosine similarity (shared word vocabulary, no IDF) — no external vector DB required. Every `retrieve()` scores every document.
 
 **When this is right:**
-- Knowledge base < 10,000 documents
-- Latency budget is tight (no network hop)
+- Knowledge base is small enough for a linear scan per query
+- No network hop is wanted
 - Operational simplicity is valued (no Pinecone/Weaviate/OpenSearch to manage)
 
 **When to switch to a vector DB:**
-- Knowledge base > 10,000 documents (in-memory won't scale)
+- Knowledge base too large for a linear scan per query
 - Semantic paraphrase matching is critical
 - Multi-tenant with per-tenant knowledge isolation
 

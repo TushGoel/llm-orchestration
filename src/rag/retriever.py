@@ -9,7 +9,8 @@ knowledge base updatable without model retraining.
 
 from dataclasses import dataclass
 from typing import Optional
-import math
+
+from ..cache.semantic_cache import _cosine_similarity, _tfidf_vector
 
 
 @dataclass
@@ -17,7 +18,7 @@ class Document:
     doc_id: str
     content: str
     metadata: dict
-    embedding: Optional[list[float]] = None
+    embedding: Optional[dict[str, float]] = None
 
 
 @dataclass
@@ -43,7 +44,7 @@ class RetrievedContext:
 
 class InMemoryRetriever:
     """
-    In-memory vector retriever using cosine similarity.
+    In-memory retriever using term-frequency cosine similarity.
 
     Production replacement: swap with your vector DB (Pinecone, Weaviate,
     pgvector, DynamoDB + embedding service). The interface stays the same.
@@ -76,27 +77,16 @@ class InMemoryRetriever:
             scores=[s for _, s in top],
         )
 
-    def _simple_embed(self, text: str) -> list[float]:
+    def _simple_embed(self, text: str) -> dict[str, float]:
         """
-        Bag-of-words embedding for demonstration.
+        Term-frequency vector keyed by word, so query and document vectors
+        share one vocabulary and only matching words contribute to the score.
         In production: call your embedding model (Bedrock Titan, OpenAI, etc.)
         """
-        words = text.lower().split()
-        vocab = sorted(set(words))
-        return [words.count(w) / (len(words) + 1e-9) for w in vocab] if vocab else [0.0]
+        return _tfidf_vector(text)
 
-    def _cosine_similarity(self, a: list[float], b: list[float]) -> float:
-        if len(a) != len(b):
-            # Pad shorter vector with zeros
-            max_len = max(len(a), len(b))
-            a = a + [0.0] * (max_len - len(a))
-            b = b + [0.0] * (max_len - len(b))
-        dot = sum(x * y for x, y in zip(a, b))
-        norm_a = math.sqrt(sum(x ** 2 for x in a))
-        norm_b = math.sqrt(sum(x ** 2 for x in b))
-        if norm_a == 0 or norm_b == 0:
-            return 0.0
-        return dot / (norm_a * norm_b)
+    def _cosine_similarity(self, a: dict[str, float], b: dict[str, float]) -> float:
+        return _cosine_similarity(a, b)
 
     def __len__(self) -> int:
         return len(self._documents)

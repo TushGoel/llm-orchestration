@@ -16,7 +16,7 @@ from .cache import SemanticCache
 
 class LLMGateway:
     """
-    Production LLM Gateway.
+    LLM Gateway.
 
     Features:
     - Multi-provider routing with failover

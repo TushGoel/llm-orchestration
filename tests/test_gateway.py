@@ -76,3 +76,13 @@ def test_audit_log_records_every_call():
     log = gw.audit_log()
     assert len(log) == 2
     assert all(entry["success"] for entry in log)
+
+
+def test_stats_summary_labels_latency_as_mean():
+    # The tracker stores a running total, so the figure is a mean, not a p50.
+    gw = _gateway_with_providers(MockProvider("primary", latency_ms=1.0))
+    gw.complete("first")
+    gw.complete("second")
+    summary = gw.stats_summary()
+    assert "avg=1ms" in summary
+    assert "p50" not in summary

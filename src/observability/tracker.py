@@ -93,7 +93,7 @@ class ObservabilityTracker:
         for name, s in self._stats.items():
             lines.append(
                 f"  {name}: {s.total_requests} reqs | "
-                f"p50={s.avg_latency_ms:.0f}ms | "
+                f"avg={s.avg_latency_ms:.0f}ms | "
                 f"err={s.error_rate:.1%} | "
                 f"${s.total_cost_usd:.4f}"
             )

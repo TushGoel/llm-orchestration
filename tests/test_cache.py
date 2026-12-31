@@ -19,7 +19,7 @@ def test_semantically_similar_prompt_is_hit():
         "What caused the deployment failure in production today?",
         "Timeout in the database layer",
     )
-    # Same key tokens: deployment, failure, production — high TF-IDF overlap
+    # Same key tokens: deployment, failure, production — high word overlap
     hit = cache.get("What caused the deployment failure in production?")
     assert hit is not None
 

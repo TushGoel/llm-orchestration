@@ -4,11 +4,8 @@ Multi-model router — intelligent request routing across LLM providers.
 Routing strategies:
   - ROUND_ROBIN: Distribute load evenly across available providers
   - FAILOVER: Primary provider with automatic fallback on failure
-  - COST_OPTIMIZED: Route to cheapest available provider
-  - LATENCY_OPTIMIZED: Route to fastest provider based on rolling avg
-
-In production, combine strategies: cost-optimized routing with failover
-to a premium provider when the cheap one is unavailable.
+  - COST_OPTIMIZED: declared, not implemented — uses FAILOVER order
+  - LATENCY_OPTIMIZED: declared, not implemented — uses FAILOVER order
 """
 
 from enum import Enum

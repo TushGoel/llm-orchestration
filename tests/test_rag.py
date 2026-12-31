@@ -36,3 +36,14 @@ def test_top_k_limits_results():
         retriever.add_document(Document(f"d{i}", f"document content {i}", {}))
     context = retriever.retrieve("document content")
     assert len(context.documents) <= 2
+
+
+def test_unrelated_document_scores_low_and_related_higher():
+    retriever = InMemoryRetriever(top_k=2)
+    retriever.add_document(Document("unrelated", "zebra yak xylophone", {}))
+    retriever.add_document(Document("related", "apple banana cherry", {}))
+    context = retriever.retrieve("apple banana cherry")
+    scores = dict(zip((d.doc_id for d in context.documents), context.scores))
+    assert scores["unrelated"] < 0.1
+    assert scores["related"] > scores["unrelated"]
+    assert context.documents[0].doc_id == "related"
